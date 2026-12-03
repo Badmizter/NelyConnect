@@ -3,7 +3,7 @@
 
 #define AppName "NelyConnect"
 #ifndef AppVersion
-  #define AppVersion "2.3.1"
+  #define AppVersion "2.3.2"
 #endif
 #define AppExe "NelyConnect.exe"
 
@@ -48,9 +48,12 @@ Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: startup
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""NelyConnect"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""NelyConnect"" dir=in action=allow protocol=TCP localport=24860,24870,24880 profile=any"; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Deskflow (NelyConnect)"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""NelyConnect discovery"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""NelyConnect discovery"" dir=in action=allow protocol=UDP localport=24861 profile=any"; Flags: runhidden
 Filename: "{app}\{#AppExe}"; Description: "Start NelyConnect now"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im {#AppExe}"; Flags: runhidden; RunOnceId: "KillApp"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""NelyConnect"""; Flags: runhidden; RunOnceId: "FwApp"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Deskflow (NelyConnect)"""; Flags: runhidden; RunOnceId: "FwDeskflow"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""NelyConnect discovery"""; Flags: runhidden; RunOnceId: "FwDiscovery"

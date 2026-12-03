@@ -25,6 +25,7 @@ jobs:
           python tests/test_share.py
           python tests/test_input.py
           python tests/test_phone.py
+          python tests/test_discovery.py
 
   windows:
     needs: tests

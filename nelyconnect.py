@@ -95,6 +95,7 @@ def default_config():
         "phone_enabled": False,
         "phone_port": 24880,
         "phone_token": "",
+        "peer_computer": "",
         "strip_width": 2,
         "strip_alpha": 0.35,
         "strip_color": "#3b82f6",
@@ -450,7 +451,10 @@ class Receiver(threading.Thread):
     def check_access(self, req, ip):
         if not self.cfg.get("share_files"):
             raise PermissionError("Shared folders are turned off on the %s" % self.cfg["this_computer_name"])
-        if not (ip.startswith("127.") or ip in self._peer_ips()):
+        extra = getattr(self, "extra_ips", None)
+        if extra and ip in extra():
+            pass                              # auto-discovered address of the paired computer
+        elif not (ip.startswith("127.") or ip in self._peer_ips()):
             self._ip_cache["t"] = 0           # re-resolve next time
             if ip not in self._peer_ips():
                 raise PermissionError("This computer (%s) is not in the %s's address list"
@@ -558,40 +562,252 @@ class Receiver(threading.Thread):
 
 # --------------------------------------------------------------------------- link selection
 
-class LinkMonitor(threading.Thread):
-    """Checks the peer addresses in priority order and remembers the first that answers."""
+DISCOVERY_PORT = 24861
+CABLE_PREFIXES = ("169.254.", "10.77.0.")      # direct Ethernet cable between the two computers
+
+
+def local_addresses():
+    """All IPv4 addresses of this computer (no loopback)."""
+    ips = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.append(info[4][0])
+    except OSError:
+        pass
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ips.append(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    cmd = (["/sbin/ifconfig"] if IS_MAC else ["ip", "-4", "-o", "addr"] if IS_LINUX else None)
+    if cmd:
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout
+            for ln in out.splitlines():
+                parts = ln.split()
+                if IS_MAC and ln.strip().startswith("inet "):
+                    ips.append(parts[1])
+                elif IS_LINUX and " inet " in ln:
+                    ips.append(parts[3].split("/")[0])
+        except Exception:
+            pass
+    seen = []
+    for ip in ips:
+        if not ip.startswith("127.") and ip not in seen:
+            seen.append(ip)
+    return seen
+
+
+def is_ip(text):
+    try:
+        socket.inet_aton(text)
+        return text.count(".") == 3
+    except OSError:
+        return False
+
+
+class Discovery(threading.Thread):
+    """
+    Both computers announce themselves every 2 s on every network they are on
+    (Ethernet cable and Wi-Fi). Each side learns the other's CURRENT addresses,
+    so nobody has to type IPs and changing 169.254.x cable addresses don't matter.
+    """
 
     def __init__(self, cfg):
-        super().__init__(daemon=True)
+        super().__init__(daemon=True, name="discovery")
         self.cfg = cfg
-        self.active = None          # dict(address,label) or None
+        self.seen = {}               # ip -> (computer name, last seen time)
+        self.local = []              # this computer's addresses (refreshed every announce)
+        self.started = time.time()
         self.lock = threading.Lock()
+        self.rx = None
+        try:
+            self.rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.rx.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            self.rx.bind(("", DISCOVERY_PORT))
+        except OSError as e:
+            log.warning("Auto-discovery can't listen: %s", e)
+            self.rx = None
 
+    def _payload(self):
+        return json.dumps({"app": "NelyConnect", "v": 1, "name": self.cfg["this_computer_name"],
+                           "port": int(self.cfg["port"])}).encode()
+
+    def announce(self):
+        data = self._payload()
+        self.local = local_addresses()
+        for ip in self.local:
+            bcast = "169.254.255.255" if ip.startswith("169.254.") else ip.rsplit(".", 1)[0] + ".255"
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                s.bind((ip, 0))                       # leave through THIS network adapter
+                for target in (bcast, "255.255.255.255"):
+                    try:
+                        s.sendto(data, (target, DISCOVERY_PORT))
+                    except OSError:
+                        pass
+                s.close()
+            except OSError:
+                pass
+
+    def _listen(self):
+        while self.rx:
+            try:
+                data, (ip, _) = self.rx.recvfrom(2048)
+                msg = json.loads(data.decode())
+                if msg.get("app") != "NelyConnect" or msg.get("name") == self.cfg["this_computer_name"]:
+                    continue
+                with self.lock:
+                    self.seen[ip] = (str(msg.get("name")), time.time())
+            except Exception:
+                time.sleep(0.2)
+
+    def run(self):
+        threading.Thread(target=self._listen, daemon=True, name="discovery-rx").start()
+        while True:
+            self.announce()
+            time.sleep(2)
+
+    def cable_hint(self):
+        """Plain-language hint when this computer is on a cable but sees nobody on it."""
+        mine = [ip for ip in self.local if ip.startswith(CABLE_PREFIXES)]
+        if not mine or time.time() - self.started < 20:
+            return ""
+        if any(ip.startswith(CABLE_PREFIXES) for ip in self.fresh()):
+            return ""
+        return ("Ethernet cable: this computer is %s, but the other computer isn't answering on the cable.\n"
+                "Both computers must use automatic (169.254.x) addresses, or both fixed ones "
+                "(10.77.0.1 and 10.77.0.2)." % ", ".join(mine))
+
+    def fresh(self, max_age=8):
+        now = time.time()
+        with self.lock:
+            return {ip: n for ip, (n, t) in self.seen.items() if now - t < max_age}
+
+
+class LinkMonitor(threading.Thread):
+    """
+    Finds the other computer and keeps one "active" address:
+      1. the Ethernet cable (auto-discovered or typed in) - always preferred
+      2. the addresses in Settings, in their order
+      3. anything else auto-discovered (Wi-Fi)
+    A link is only dropped after 3 failed checks in a row, so one slow answer
+    doesn't interrupt transfers.
+    """
+
+    FAILS_BEFORE_DROP = 3
+
+    def __init__(self, cfg, discovery=None):
+        super().__init__(daemon=True, name="link")
+        self.cfg = cfg
+        self.discovery = discovery
+        self.active = None
+        self.fails = 0
+        self.lock = threading.Lock()
+        self.dns = {}                 # hostname -> (ip or None, time)
+
+    # ---- which computer is "the other one"
+    def _paired(self, name):
+        want = self.cfg.get("peer_computer")
+        return name and name != self.cfg["this_computer_name"] and (not want or name == want)
+
+    def _learn(self, name):
+        if name and not self.cfg.get("peer_computer") and name != self.cfg["this_computer_name"]:
+            self.cfg["peer_computer"] = name
+            try:
+                write_config(self.cfg)
+            except Exception:
+                pass
+            log.info("Paired with computer '%s'", name)
+
+    def _resolve(self, host):
+        if is_ip(host):
+            return host
+        ip, t = self.dns.get(host, (None, 0))
+        if time.time() - t < 60 and ip:
+            return ip
+        try:
+            ip = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
+        except OSError:
+            ip = None
+        self.dns[host] = (ip, time.time())
+        return ip
+
+    def candidates(self):
+        """Ordered list of dict(address, label) to try."""
+        configured = [dict(a) for a in self.cfg["peer_addresses"]]
+        found = self.discovery.fresh() if self.discovery else {}
+        want = self.cfg.get("peer_computer")
+        if not want and len(set(found.values())) == 1:
+            want = next(iter(found.values()))          # only one other NelyConnect around
+        found = {ip: n for ip, n in found.items() if not want or n == want}
+        cable = [{"address": ip, "label": "Ethernet cable"} for ip in found if ip.startswith(CABLE_PREFIXES)]
+        other = [{"address": ip, "label": "Wi-Fi / network"} for ip in found if not ip.startswith(CABLE_PREFIXES)]
+        configured_cable = [a for a in configured if a["address"].startswith(CABLE_PREFIXES)]
+        configured_rest = [a for a in configured if not a["address"].startswith(CABLE_PREFIXES)]
+        out, seen = [], set()
+        for a in cable + configured_cable + configured_rest + other:
+            if a["address"] not in seen:
+                seen.add(a["address"])
+                out.append(a)
+        return out
+
+    def priority(self, entry):
+        if not entry:
+            return 99
+        order = [a["address"] for a in self.candidates()]
+        return order.index(entry["address"]) if entry["address"] in order else 98
+
+    def known_ips(self):
+        ips = set(self.discovery.fresh(max_age=60)) if self.discovery else set()
+        if self.active:
+            ip = self._resolve(self.active["address"])
+            if ip:
+                ips.add(ip)
+        return ips
+
+    # ---- checking
     def check_once(self):
-        entries = self.cfg["peer_addresses"]
-        ok = [False] * len(entries)
+        entries = self.candidates()
+        names = [None] * len(entries)
+        port = int(self.cfg["port"])
 
         def probe(i, entry):
-            name = ping(entry["address"], int(self.cfg["port"]))
-            # an address of THIS computer answers too - never treat that as the other computer
-            ok[i] = bool(name) and name != self.cfg["this_computer_name"]
+            ip = self._resolve(entry["address"])
+            if ip:
+                names[i] = ping(ip, port, timeout=1.5)
 
-        threads = [threading.Thread(target=probe, args=(i, e), daemon=True)
-                   for i, e in enumerate(entries)]
+        threads = [threading.Thread(target=probe, args=(i, e), daemon=True) for i, e in enumerate(entries)]
         for t in threads:
             t.start()
         for t in threads:
-            t.join(3)
-        found = next((e for e, good in zip(entries, ok) if good), None)
+            t.join(4)
+        best = next((e for e, n in zip(entries, names) if self._paired(n)), None)
+        if best:
+            self._learn(names[entries.index(best)])
         with self.lock:
-            if (found or {}).get("address") != (self.active or {}).get("address"):
-                log.info("Active link: %s", found)
-            self.active = found
-        return found
+            cur = self.active
+            if best:
+                self.fails = 0
+                new = best
+            else:
+                self.fails += 1
+                new = cur if (cur and self.fails < self.FAILS_BEFORE_DROP) else None
+            if (new or {}).get("address") != (cur or {}).get("address"):
+                log.info("Active link: %s", new)
+            self.active = new
+            return new
 
     def run(self):
         while True:
-            self.check_once()
+            try:
+                self.check_once()
+            except Exception:
+                log.exception("link check")
             time.sleep(3)
 
     def get(self):
@@ -659,7 +875,10 @@ def run_ui(cfg):
         messagebox.showinfo("NelyConnect", "NelyConnect is already running.")
         return
     receiver.start()
-    link = LinkMonitor(cfg)
+    discovery = Discovery(cfg)
+    discovery.start()
+    link = LinkMonitor(cfg, discovery)
+    receiver.extra_ips = link.known_ips
     link.start()
 
     # phone access (web page for iPhone / Android)
@@ -866,7 +1085,7 @@ def run_ui(cfg):
                 events.put(("progress", tid, rel.split("/")[-1], done, tot))
 
         # try the active link first, then the others in priority order
-        order = [active] + [a for a in cfg["peer_addresses"] if a is not active]
+        order = [active] + [a for a in link.candidates() if a["address"] != active["address"]]
         err = None
         for entry in order:
             try:
@@ -1110,7 +1329,14 @@ def run_ui(cfg):
                           ("Test all", test_all)):
             ttk.Button(side, text=text, command=cmd, width=11).pack(pady=2)
 
-        mine = ", ".join(local_ipv4s()) or "unknown"
+        mine = ", ".join(local_addresses()) or "unknown"
+        found = discovery.fresh()
+        if found:
+            mine += "\nFound automatically: " + ", ".join(
+                "%s %s (%s)" % (n, ip, "Ethernet cable" if ip.startswith(CABLE_PREFIXES) else "network")
+                for ip, n in sorted(found.items()))
+        if cfg.get("peer_computer"):
+            mine += "\nPaired with: %s" % cfg["peer_computer"]
         ttk.Label(tc, text="This computer's addresses (enter these on the other computer):\n" + mine,
                   foreground="#555", wraplength=520, justify="left"
                   ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
@@ -1738,14 +1964,18 @@ def run_ui(cfg):
             a = link.get()
             if a:
                 status.configure(text="✓ Connected to %s via %s" % (cfg["peer_name"], a["label"]))
+                if not a["address"].startswith(CABLE_PREFIXES):
+                    status.configure(text="✓ Connected to %s via %s (not the cable)" % (cfg["peer_name"], a["label"]))
                 detail.configure(text="Address %s\nDrag files to the %s edge of the screen to send them.\n"
                                       "Received files go to: %s" % (a["address"], ui["edge"], cfg["receive_folder"]))
             else:
-                tried = ", ".join(x["address"] for x in cfg["peer_addresses"])
+                tried = ", ".join(x["address"] for x in link.candidates()) or "—"
+                tried += " (also searching automatically on every network)"
                 status.configure(text="✗ %s is not reachable" % cfg["peer_name"])
                 detail.configure(text="Tried: %s\nMake sure NelyConnect is running on the %s\n"
                                       "and the Ethernet cable / Wi-Fi is connected." % (tried, cfg["peer_name"]))
-            inp.configure(text=(input_sys.status_text() if input_sys
+            hint = discovery.cable_hint()
+            inp.configure(text=(hint + "\n\n" if hint else "") + (input_sys.status_text() if input_sys
                                 else "Keyboard & mouse sharing is not available") +
                           ("" if dnd["ok"] else "\nDrag & drop to the screen edge is unavailable on this "
                                                 "computer — use Browse / Upload instead."))

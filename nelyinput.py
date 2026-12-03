@@ -242,6 +242,8 @@ class WinInputServer:
         self.on_change()
 
     def _priority(self, entry):
+        if hasattr(self.link, "priority"):
+            return self.link.priority(entry)
         addrs = [a["address"] for a in self.cfg["peer_addresses"]]
         return addrs.index(entry["address"]) if entry and entry["address"] in addrs else 99
 

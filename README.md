@@ -1,4 +1,4 @@
-# NelyConnect 2.3.1
+# NelyConnect 2.3.2
 
 One app for Windows, macOS and Linux. It lives in the **system tray**: the Windows notification area,
 the Mac menu bar, or the Linux panel. Each feature can be turned on or off:
@@ -146,7 +146,19 @@ code built into the QR code. **New code** locks out every phone that used the ol
 
 Changes apply as soon as you click **Save**.
 
-## Connection (already set up for your network)
+## Connection
+
+**Automatic (2.3.2 and newer):** the two computers find each other by themselves on every network they share.
+They always prefer the **Ethernet cable** and fall back to Wi-Fi. You don't need to type any addresses.
+The first computer found is remembered ("Paired with" in Settings → Connection), so other NelyConnect
+computers on the same Wi-Fi are ignored.
+
+For the cable, both computers must use **automatic** addresses (169.254.x, the default), or **both** use the
+fixed ones below. If only one has a fixed address, the cable can't work, and Status tells you so.
+
+The address list in Settings is optional. Use it for extra addresses, such as Tailscale.
+
+### Fixed addresses (optional)
 
 | Priority | PC → iMac | iMac → PC | Link |
 |---|---|---|---|
@@ -159,7 +171,7 @@ The 169.254 addresses can change after a restart. To make the cable permanent:
 - On the PC: Settings → Network → Ethernet → IP assignment → Manual → `10.77.0.1`, mask `255.255.255.0`, no gateway.
 - On the Mac: System Settings → Network → Ethernet → Details → TCP/IP → Manually → `10.77.0.2`, mask `255.255.255.0`.
 
-Ports: 24860 (files, copy & paste), 24870 (keyboard & mouse) and 24880 (phone page).
+Ports: TCP 24860 (files, copy & paste), 24870 (keyboard & mouse), 24880 (phone page), and UDP 24861 (finding each other).
 
 ## Linux notes
 
