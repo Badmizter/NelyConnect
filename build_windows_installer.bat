@@ -11,7 +11,7 @@ py -m pip install --upgrade pyinstaller tkinterdnd2 pystray pillow qrcode || got
 
 echo.
 echo [2/3] Building NelyConnect.exe...
-py -m PyInstaller --noconfirm --clean --windowed --name NelyConnect --icon assets\icon.ico --add-data "assets;assets" --collect-all tkinterdnd2 --hidden-import nelyinput --hidden-import nelyphone --hidden-import pystray._win32 nelyconnect.py || goto fail
+py -m PyInstaller --noconfirm --clean --windowed --name NelyConnect --icon assets\icon.ico --add-data "assets;assets" --collect-all tkinterdnd2 --hidden-import nelyinput --hidden-import nelyphone --hidden-import nelyclip --hidden-import pystray._win32 nelyconnect.py || goto fail
 
 echo.
 echo [3/3] Building the installer...

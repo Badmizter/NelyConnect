@@ -33,7 +33,7 @@ echo "[1/4] Installing build tools..."
 
 echo "[2/4] Building NelyConnect.app..."
 "$PY" -m PyInstaller --noconfirm --clean --windowed --name NelyConnect \
-  --icon assets/icon.icns --add-data "assets:assets" --collect-all tkinterdnd2 --hidden-import nelyinput --hidden-import nelyphone --hidden-import pystray._darwin \
+  --icon assets/icon.icns --add-data "assets:assets" --collect-all tkinterdnd2 --hidden-import nelyinput --hidden-import nelyphone --hidden-import nelyclip --hidden-import AppKit --hidden-import Foundation --hidden-import pystray._darwin \
   --osx-bundle-identifier com.nelsonmaita.nelyconnect nelyconnect.py
 
 APP="dist/NelyConnect.app"
@@ -41,7 +41,7 @@ PLIST="$APP/Contents/Info.plist"
 # runs quietly in the background: no Dock icon
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$PLIST" 2>/dev/null || \
   /usr/libexec/PlistBuddy -c "Set :LSUIElement true" "$PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 2.3.3" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 2.4.0" "$PLIST" 2>/dev/null || true
 codesign --force --deep --sign - "$APP"
 
 echo "[3/4] Building NelyConnect.dmg..."

@@ -1,11 +1,11 @@
-# NelyConnect 2.3.3
+# NelyConnect 2.4.0
 
 One app for Windows, macOS and Linux. It lives in the **system tray**: the Windows notification area,
 the Mac menu bar, or the Linux panel. Each feature can be turned on or off:
 
 - **One keyboard & mouse:** move the mouse past the screen edge and it controls the other computer. You don't need Deskflow anymore.
 - **Drag files to the edge:** they're copied to the other computer, with a progress bar.
-- **Copy & paste text** between the two computers.
+- **Copy & paste** between the two computers: text, plus images and screenshots (Windows ↔ Mac).
 - **Shared folders:** pick disks, folders or files the other computer may browse, open, download from and upload to.
 - **Phone (iPhone & Android):** scan a QR code to send photos, videos and files from the phone to either computer,
   or download files from the computer. You don't need to install an app on the phone.
@@ -97,7 +97,10 @@ The installer also opens the firewall ports that NelyConnect uses.
 **Files:** drag files or folders to the edge and hold them there. Holding the mouse button keeps the cursor on the current screen.
 The blue line opens into **"Drop to send to iMac"**. Let go, and the files arrive in **Desktop → NelyConnect Inbox**.
 
-**Copy & paste:** copy text on one computer and paste it on the other.
+**Copy & paste:** copy on one computer and paste on the other with the usual shortcuts (Ctrl+C / ⌘C, Ctrl+V / ⌘V).
+- Works for **text** and for **images and screenshots** (Win+Shift+S, ⌘⇧⌃4, "Copy image" in a browser, etc.).
+- To send files, drag them to the screen edge or use Browse. Copying files in Explorer or Finder only copies their names.
+- Turn it on or off: tray icon → **Share copy & paste**. On Linux, only text is shared.
 
 **Tray icon** (Windows notification area / Mac menu bar / Linux panel). Click it for:
 - the connection status, Status…, Browse…, Open inbox

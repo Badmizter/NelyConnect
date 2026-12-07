@@ -173,6 +173,15 @@ def send_clip(address, port, text, sender_name):
         return reply.get("ok")
 
 
+def send_clip_image(address, port, png, sender_name):
+    with socket.create_connection((address, port), timeout=3) as s:
+        s.settimeout(30)
+        send_json(s, {"type": "clipimg", "from": sender_name, "size": len(png)})
+        s.sendall(png)
+        reply = read_json(s.makefile("rb"))
+        return reply.get("ok")
+
+
 def collect(paths):
     """Expand dropped files/folders into (kind, full_path, rel_path, size)."""
     items = []
@@ -394,6 +403,20 @@ class Receiver(threading.Thread):
                 return          # connection opened and dropped before saying anything - ignore
             if hdr.get("type") == "ping":
                 send_json(conn, {"ok": True, "name": self.cfg["this_computer_name"]})
+                return
+            if hdr.get("type") == "clipimg":
+                size = int(hdr.get("size", 0))
+                if not self.cfg.get("share_clipboard") or not 0 < size <= 40 * 1024 * 1024:
+                    send_json(conn, {"ok": False})
+                    return
+                buf = bytearray()
+                while len(buf) < size:
+                    chunk = rfile.read(min(CHUNK, size - len(buf)))
+                    if not chunk:
+                        return
+                    buf += chunk
+                self.events.put(("clipimg", None, bytes(buf)))
+                send_json(conn, {"ok": True})
                 return
             if hdr.get("type") == "clip":
                 if self.cfg.get("share_clipboard"):
@@ -1052,7 +1075,13 @@ def run_ui(cfg):
                 elif kind == "open_folder":
                     open_folder(ev[2])
                 elif kind == "clip":
-                    set_clipboard(ev[2])
+                    if clipsync:
+                        clipsync.apply("text", ev[2])
+                    else:
+                        set_clipboard(ev[2])
+                elif kind == "clipimg":
+                    if clipsync:
+                        clipsync.apply("image", ev[2])
                 elif kind == "call":
                     try:
                         ev[2]()
@@ -1132,8 +1161,29 @@ def run_ui(cfg):
 
 
 
-    # ---- shared clipboard (text)
+    # ---- shared clipboard
+    # Windows & Mac: the system clipboard directly (text + images) - see nelyclip.py.
+    # Linux: Tk's clipboard (text).
     clip = {"last": None}
+    clipsync = None
+    try:
+        import nelyclip
+        backend = nelyclip.native_clipboard()
+        if backend:
+            def _peer():
+                a = link.get()
+                if not a:
+                    raise IOError("%s not connected" % cfg["peer_name"])
+                return a["address"]
+            clipsync = nelyclip.ClipSync(
+                cfg, backend,
+                lambda text: send_clip(_peer(), int(cfg["port"]), text, cfg["this_computer_name"]),
+                lambda png: send_clip_image(_peer(), int(cfg["port"]), png, cfg["this_computer_name"]))
+            clipsync.start()
+            log.info("Shared clipboard: %s", type(backend).__name__)
+    except Exception:
+        log.exception("Native clipboard could not start - using the basic one")
+        clipsync = None
     clip_var = tk.BooleanVar(value=bool(cfg.get("share_clipboard")))
 
     def read_clipboard():
@@ -1152,6 +1202,8 @@ def run_ui(cfg):
             log.exception("Could not set clipboard")
 
     def watch_clipboard():
+        if clipsync:
+            return                    # the native clipboard watcher does this job
         if cfg.get("share_clipboard"):
             text = read_clipboard()
             if text is not None and text != clip["last"]:

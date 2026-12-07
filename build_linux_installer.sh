@@ -18,7 +18,7 @@ python -m pip install --upgrade pyinstaller tkinterdnd2 pystray pillow python-xl
 echo "[2/3] Building NelyConnect..."
 python -m PyInstaller --noconfirm --clean --windowed --name NelyConnect \
   --add-data "assets:assets" --collect-all tkinterdnd2 \
-  --hidden-import nelyinput --hidden-import nelyphone --hidden-import pystray._xorg \
+  --hidden-import nelyinput --hidden-import nelyphone --hidden-import nelyclip --hidden-import pystray._xorg \
   --hidden-import pystray._appindicator --hidden-import pystray._gtk \
   nelyconnect.py
 deactivate
