@@ -740,7 +740,7 @@ class LinkMonitor(threading.Thread):
     def candidates(self):
         """Ordered list of dict(address, label) to try."""
         configured = [dict(a) for a in self.cfg["peer_addresses"]]
-        found = self.discovery.fresh() if self.discovery else {}
+        found = self.discovery.fresh(max_age=60) if self.discovery else {}
         want = self.cfg.get("peer_computer")
         if not want and len(set(found.values())) == 1:
             want = next(iter(found.values()))          # only one other NelyConnect around
@@ -773,6 +773,10 @@ class LinkMonitor(threading.Thread):
     # ---- checking
     def check_once(self):
         entries = self.candidates()
+        with self.lock:
+            cur = self.active
+        if cur and all(e["address"] != cur["address"] for e in entries):
+            entries.append(cur)                 # keep testing the link we're using
         names = [None] * len(entries)
         port = int(self.cfg["port"])
 
@@ -786,17 +790,23 @@ class LinkMonitor(threading.Thread):
             t.start()
         for t in threads:
             t.join(4)
-        best = next((e for e, n in zip(entries, names) if self._paired(n)), None)
+        good = [e for e, n in zip(entries, names) if self._paired(n)]
+        best = good[0] if good else None
         if best:
             self._learn(names[entries.index(best)])
         with self.lock:
             cur = self.active
-            if best:
+            cur_ok = cur is not None and any(e["address"] == cur["address"] for e in good)
+            if cur_ok:
+                self.fails = 0
+                # only move when something BETTER answers (e.g. the cable came back)
+                new = best if best and self.priority(best) < self.priority(cur) else cur
+            elif cur and self.fails + 1 < self.FAILS_BEFORE_DROP:
+                self.fails += 1                 # one or two misses: stay on the current link
+                new = cur
+            else:
                 self.fails = 0
                 new = best
-            else:
-                self.fails += 1
-                new = cur if (cur and self.fails < self.FAILS_BEFORE_DROP) else None
             if (new or {}).get("address") != (cur or {}).get("address"):
                 log.info("Active link: %s", new)
             self.active = new

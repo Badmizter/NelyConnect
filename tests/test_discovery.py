@@ -36,3 +36,23 @@ order = E.LinkMonitor(dict(pc, peer_addresses=[{"address": "iMac-de-Nelson.local
 print("try order:", [(c["address"], c["label"]) for c in order])
 assert order[0]["address"] == "169.254.40.7" and order[0]["label"] == "Ethernet cable"
 print("CABLE FIRST OK")
+
+# The cable must stay in use when its announcements arrive late / are missed.
+link2 = E.LinkMonitor(dict(pc), d_pc)
+d_pc.seen.clear(); d_pc.seen["169.254.48.96"] = ("iMac", time.time())
+answer = {"169.254.48.96": "iMac", "10.0.10.125": "iMac"}
+E.ping = lambda ip, port, timeout=0.8: answer.get(ip)
+link2.cfg["peer_addresses"] = [{"address": "10.0.10.125", "label": "Wi-Fi"}]
+first = link2.check_once()["label"]
+d_pc.seen["169.254.48.96"] = ("iMac", time.time() - 30)      # announcements stopped arriving for 30 s
+labels = [link2.check_once()["label"] for _ in range(5)]
+print("cable kept while announcements are late:", first, labels)
+assert first == "Ethernet cable" and set(labels) == {"Ethernet cable"}
+del answer["169.254.48.96"]                                    # cable really unplugged
+after = [link2.check_once()["label"] for _ in range(3)]
+print("cable unplugged -> after 3 misses:", after)
+assert after[-1] == "Wi-Fi"
+answer["169.254.48.96"] = "iMac"                               # cable back -> switch back right away
+print("cable back:", link2.check_once()["label"])
+E.ping = real
+print("NO FLAPPING OK")
