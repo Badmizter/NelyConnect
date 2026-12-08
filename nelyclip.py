@@ -273,9 +273,10 @@ class ClipSync(threading.Thread):
         except Exception as e:
             log.info("Clipboard send failed: %s", e)
 
-    def apply(self, kind, data):
-        """Put something received from the other computer on this clipboard."""
-        if not self.cfg.get("share_clipboard"):
+    def apply(self, kind, data, force=False):
+        """Put something on this clipboard (received from the other computer, or force=True
+        for a local copy such as the Phone window's 'Copy link')."""
+        if not force and not self.cfg.get("share_clipboard"):
             return
         with self.lock:
             self.last_digest = _digest(kind, data)

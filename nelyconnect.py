@@ -1187,12 +1187,17 @@ def run_ui(cfg):
     clip_var = tk.BooleanVar(value=bool(cfg.get("share_clipboard")))
 
     def read_clipboard():
+        if clipsync:
+            return None      # Windows/Mac use the native clipboard; Tk's can crash next to it on macOS
         try:
             return root.clipboard_get()
         except tk.TclError:
             return None          # empty or not text (image, files...)
 
     def set_clipboard(text):
+        if clipsync:
+            clipsync.apply("text", text, force=True)
+            return
         clip["last"] = text      # so we don't send it straight back
         try:
             root.clipboard_clear()
@@ -1882,8 +1887,7 @@ def run_ui(cfg):
         btns.pack(fill="x")
 
         def copy_link():
-            root.clipboard_clear()
-            root.clipboard_append(url_var.get())
+            set_clipboard(url_var.get())
 
         def new_code():
             if messagebox.askyesno("NelyConnect", "Make a new code? Phones that scanned the old QR code "
