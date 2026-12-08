@@ -136,11 +136,26 @@ class WinInputServer:
         return int(vx + f * (vw - 1)), vy + vh - 4
 
     # ---- switching
-    def _enter_remote(self, f):
+    def _cursor_now(self):
+        get = getattr(self, "_get_cursor", None) or getattr(self.api, "GetCursorXY", None)
+        try:
+            return get() if get else None
+        except Exception:
+            return None
+
+    def _park(self):
+        """Park the PC's cursor and remember where it REALLY is (with several monitors of
+        different sizes, the middle of the desktop can be a gap and Windows moves it)."""
         vx, vy, vw, vh = self._bounds()
         self.cx, self.cy = vx + vw // 2, vy + vh // 2
-        self.remote = True
         self.api.SetCursorPos(self.cx, self.cy)
+        actual = self._cursor_now()
+        if actual:
+            self.cx, self.cy = actual
+
+    def _enter_remote(self, f):
+        self.remote = True
+        self._park()
         self._queue({"t": "enter", "f": round(f, 4)})
         log.info("-> controlling %s", self.cfg["peer_name"])
         self.on_change()
@@ -177,6 +192,9 @@ class WinInputServer:
             return False
 
         if msg == WM_MOUSEMOVE:
+            if abs(x - self.cx) > 400 or abs(y - self.cy) > 400:
+                self._park()                     # cursor isn't where we parked it - fix and skip
+                return True
             dx = max(-300, min(300, x - self.cx))
             dy = max(-300, min(300, y - self.cy))
             if dx or dy:
@@ -339,6 +357,13 @@ class WinInputServer:
         kernel32.GetModuleHandleW.restype = wintypes.HMODULE
         if self.api is None:
             self.api = user32
+        user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+
+        def get_cursor():
+            pt = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(pt))
+            return pt.x, pt.y
+        self._get_cursor = get_cursor
 
         def mouse_proc(n, w, l):
             if n == 0:
@@ -650,6 +675,7 @@ class MacInputClient:
             x, y = x0 + f * (x1 - x0 - 1), y1 - 3
         self.acc = [0.0, 0.0, 0.0, 0.0]
         self.q.warp(x, y)
+        self.entered_at = time.time()
         self.active = True
         log.info("Controlled by %s", self.cfg["peer_name"])
         self.on_change()
@@ -673,7 +699,7 @@ class MacInputClient:
         x0, y0, x1, y1 = self.q.bounds()
         cx, cy = self.q.cursor()
         nx, ny = cx + ix, cy + iy
-        if not self.buttons:
+        if not self.buttons and time.time() - getattr(self, "entered_at", 0) > 0.3:
             e = self._edge()
             if e == "left" and nx < x0:
                 return self._leave((cy - y0) / max(y1 - y0, 1))

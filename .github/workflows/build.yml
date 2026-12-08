@@ -28,6 +28,7 @@ jobs:
           python tests/test_phone.py
           python tests/test_discovery.py
           python tests/test_clipboard.py
+          python tests/test_multimonitor.py
 
   windows:
     needs: tests

@@ -3,7 +3,7 @@
 
 #define AppName "NelyConnect"
 #ifndef AppVersion
-  #define AppVersion "2.4.0"
+  #define AppVersion "2.4.1"
 #endif
 #define AppExe "NelyConnect.exe"
 
