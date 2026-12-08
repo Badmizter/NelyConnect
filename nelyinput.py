@@ -80,6 +80,7 @@ class WinInputServer:
         self.sock_addr = None
         self.sock_lock = threading.Lock()
         self.out = queue.Queue(maxsize=20000)
+        self.diag_moves = 0
         self.buttons = set()
         self.local_keys = set()
         self.cx = self.cy = 0
@@ -153,16 +154,24 @@ class WinInputServer:
         if actual:
             self.cx, self.cy = actual
 
+    def _diag(self, text):
+        log.info("[mouse] %s", text)
+
     def _enter_remote(self, f):
         self.remote = True
+        vx, vy, vw, vh = self._bounds()
         self._park()
+        self.diag_moves = 5
+        self._diag("enter: desktop=(%d,%d %dx%d) park asked=(%d,%d) actual=%s dpi=%s" % (
+            vx, vy, vw, vh, vx + vw // 2, vy + vh // 2, self._cursor_now(), getattr(self, "dpi_mode", "?")))
         self._queue({"t": "enter", "f": round(f, 4)})
         log.info("-> controlling %s", self.cfg["peer_name"])
         self.on_change()
 
-    def return_local(self, f=0.5, tell_peer=False):
+    def return_local(self, f=0.5, tell_peer=False, why=""):
         if not self.remote:
             return
+        self._diag("back to PC: %s" % (why or "?"))
         self.remote = False
         if tell_peer:
             self._queue({"t": "leave"})
@@ -176,7 +185,7 @@ class WinInputServer:
         if flags & LLMHF_INJECTED:
             return False
         if self.remote and (not self.enabled() or self.sock is None):
-            self.return_local(0.5)
+            self.return_local(0.5, why="sharing off or link down")
             return False
         if not self.remote:
             if msg in DOWN_MSGS:
@@ -192,11 +201,18 @@ class WinInputServer:
             return False
 
         if msg == WM_MOUSEMOVE:
+            now = self._cursor_now()             # local moves are blocked, so this is the park point
+            if now:
+                self.cx, self.cy = now
             if abs(x - self.cx) > 400 or abs(y - self.cy) > 400:
+                self._diag("re-park: hook=(%d,%d) cursor=(%d,%d)" % (x, y, self.cx, self.cy))
                 self._park()                     # cursor isn't where we parked it - fix and skip
                 return True
             dx = max(-300, min(300, x - self.cx))
             dy = max(-300, min(300, y - self.cy))
+            if self.diag_moves > 0:
+                self.diag_moves -= 1
+                self._diag("move hook=(%d,%d) park=(%d,%d) -> dx=%d dy=%d" % (x, y, self.cx, self.cy, dx, dy))
             if dx or dy:
                 self._queue({"t": "m", "x": dx, "y": dy})
         elif msg in BUTTON_MSG:
@@ -219,7 +235,7 @@ class WinInputServer:
         if vk == VK_SCROLL:
             if not up:
                 if self.remote:
-                    self.return_local(0.5, tell_peer=True)
+                    self.return_local(0.5, tell_peer=True, why="Scroll Lock")
                     return True
                 self.locked = not self.locked
                 log.info("Mouse %s this screen", "locked to" if self.locked else "unlocked from")
@@ -302,7 +318,7 @@ class WinInputServer:
             for raw in f:
                 msg = json.loads(raw.decode("utf-8"))
                 if msg.get("t") == "leave":
-                    self.return_local(float(msg.get("f", 0.5)))
+                    self.return_local(float(msg.get("f", 0.5)), why="the Mac sent it back (%s)" % msg.get("why", "?"))
         except Exception:
             pass
         self._drop(s)
@@ -334,6 +350,18 @@ class WinInputServer:
         import ctypes
         from ctypes import wintypes
         user32 = ctypes.WinDLL("user32", use_last_error=True)
+        # Hook positions are in physical pixels. Make SetCursorPos / GetCursorPos /
+        # GetSystemMetrics use physical pixels too, whatever the display scaling (125%, 150%...).
+        self.dpi_mode = "unknown"
+        try:
+            user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+            user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            if user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4)):   # PER_MONITOR_AWARE_V2
+                self.dpi_mode = "per-monitor-v2"
+            elif user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-3)):
+                self.dpi_mode = "per-monitor"
+        except Exception:
+            pass
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         LRESULT = ctypes.c_ssize_t
         HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
@@ -675,15 +703,18 @@ class MacInputClient:
             x, y = x0 + f * (x1 - x0 - 1), y1 - 3
         self.acc = [0.0, 0.0, 0.0, 0.0]
         self.q.warp(x, y)
+        log.info("[mouse] arrived at (%d,%d), screen=(%d,%d)-(%d,%d), cursor now=%s" % (
+            x, y, x0, y0, x1, y1, tuple(int(v) for v in self.q.cursor())))
         self.entered_at = time.time()
         self.active = True
         log.info("Controlled by %s", self.cfg["peer_name"])
         self.on_change()
 
-    def _leave(self, f):
+    def _leave(self, f, why=""):
         self.release_all()
         self.active = False
-        self._send({"t": "leave", "f": round(f, 4)})
+        log.info("[mouse] leaving: %s", why)
+        self._send({"t": "leave", "f": round(f, 4), "why": why})
         log.info("Control returned to %s", self.cfg["peer_name"])
         self.on_change()
 
@@ -701,14 +732,15 @@ class MacInputClient:
         nx, ny = cx + ix, cy + iy
         if not self.buttons and time.time() - getattr(self, "entered_at", 0) > 0.3:
             e = self._edge()
+            why = "cursor=(%d,%d) move=(%d,%d) screen=(%d,%d)-(%d,%d)" % (cx, cy, ix, iy, x0, y0, x1, y1)
             if e == "left" and nx < x0:
-                return self._leave((cy - y0) / max(y1 - y0, 1))
+                return self._leave((cy - y0) / max(y1 - y0, 1), why)
             if e == "right" and nx > x1 - 1:
-                return self._leave((cy - y0) / max(y1 - y0, 1))
+                return self._leave((cy - y0) / max(y1 - y0, 1), why)
             if e == "top" and ny < y0:
-                return self._leave((cx - x0) / max(x1 - x0, 1))
+                return self._leave((cx - x0) / max(x1 - x0, 1), why)
             if e == "bottom" and ny > y1 - 1:
-                return self._leave((cx - x0) / max(x1 - x0, 1))
+                return self._leave((cx - x0) / max(x1 - x0, 1), why)
         nx = min(max(nx, x0), x1 - 1)
         ny = min(max(ny, y0), y1 - 1)
         if 1 in self.buttons:
